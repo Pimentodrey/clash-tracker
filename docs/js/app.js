@@ -1,6 +1,6 @@
 import { decryptBox } from './crypto.js';
 import { makeDemo } from './demo.js';
-import { analyze, RULES, ROLE_LABEL, recruitmentProfile, daysSince } from './model.js';
+import { analyze, RULES, ROLE_LABEL, recruitmentProfile, daysSince, nextReset } from './model.js';
 import { lineChart, barChart } from './charts.js';
 
 // ---------- Config ----------
@@ -33,13 +33,23 @@ const ago = (days) => {
 let state = { data: null, a: null, view: 'aujourdhui', password: null, sort: 'score', filter: 'all', q: '' };
 
 // ---------- Démarrage ----------
-window.addEventListener('hashchange', () => { state.view = viewFromHash(); render(); });
+let lastW = window.innerWidth, rT;
+window.addEventListener('resize', () => {
+  clearTimeout(rT);
+  rT = setTimeout(() => { if (Math.abs(window.innerWidth - lastW) > 40 && state.data) { lastW = window.innerWidth; const y = scrollY; render(); scrollTo(0, y); } }, 250);
+});
+const VIEWS = ['aujourdhui', 'membres', 'guerre', 'decisions', 'clan', 'recrutement'];
+window.addEventListener('hashchange', () => {
+  const h = location.hash.slice(1);
+  if (!VIEWS.includes(h) && document.getElementById(h)) { document.getElementById(h).scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+  state.view = viewFromHash(); render();
+});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.password) reload(true); });
 setInterval(() => { if (!document.hidden && state.password) reload(true); }, 5 * 60e3);
 
 function viewFromHash() {
   const v = location.hash.replace('#', '').split('/')[0];
-  return ['aujourdhui', 'membres', 'guerre', 'decisions', 'clan', 'recrutement'].includes(v) ? v : 'aujourdhui';
+  return VIEWS.includes(v) ? v : state.view || 'aujourdhui';
 }
 
 async function init() {
@@ -66,7 +76,7 @@ async function reload(silent = false) {
     if (!res.ok) throw new Error(res.status === 404 ? 'nodata' : 'http ' + res.status);
     const box = await res.json();
     const data = await decryptBox(box, state.password);
-    setData(data);
+    setData(data, silent);
     return true;
   } catch (e) {
     if (silent) return false;
@@ -77,12 +87,14 @@ async function reload(silent = false) {
   }
 }
 
-function setData(data) {
+function setData(data, keepScroll = false) {
+  const y = scrollY;
   state.data = data;
   state.a = analyze(data);
   $('#login').hidden = true;
   $('#app').hidden = false;
   render();
+  if (keepScroll) scrollTo(0, y);
 }
 
 function showLogin(msg = '') {
@@ -124,67 +136,118 @@ function render() {
 
 const badge = (p) => `<span class="badge b-${p.badge.id}" title="${esc(p.badge.label)}">${p.badge.icon} ${esc(p.badge.label)}</span>`;
 const scoreBar = (s) => `<span class="score"><span class="score-n">${s}</span><span class="score-bar"><i style="width:${s}%"></i></span></span>`;
+const ring = (p, size = 44) => `<span class="ring r-${p.badge.id}" style="--v:${p.score};--s:${size}px" title="Score d'impact ${p.score}/100"><b>${p.score}</b></span>`;
+const avatar = (p) => `<span class="av a-${p.badge.id}">${esc([...p.name.trim()][0] || '?').toUpperCase()}</span>`;
 const playerLink = (p) => `<a href="#" class="plink" data-tag="${esc(p.tag)}">${esc(p.name)}</a>`;
+const copyBtn = (target, label = '📋 Copier') => `<button class="btn copy" data-copy="${target}" data-label="${label}">${label}</button>`;
 
 function wirePlayerLinks(root) {
-  root.querySelectorAll('.plink').forEach((l) => l.addEventListener('click', (e) => { e.preventDefault(); openPlayer(l.dataset.tag); }));
+  root.querySelectorAll('.plink, [data-open]').forEach((l) => l.addEventListener('click', (e) => { e.preventDefault(); openPlayer(l.dataset.tag || l.dataset.open); }));
   root.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
-    const txt = $(b.dataset.copy).value ?? $(b.dataset.copy).textContent;
-    try { await navigator.clipboard.writeText(txt); b.textContent = '✔ Copié !'; } catch { $(b.dataset.copy).select?.(); document.execCommand('copy'); b.textContent = '✔ Copié !'; }
-    setTimeout(() => (b.textContent = b.dataset.label || '📋 Copier'), 2000);
+    const src = $(b.dataset.copy);
+    const txt = src.value ?? src.textContent;
+    try { await navigator.clipboard.writeText(txt); } catch { src.select?.(); document.execCommand('copy'); }
+    b.textContent = '✔ Copié !';
+    b.classList.add('done');
+    setTimeout(() => { b.textContent = b.dataset.label || '📋 Copier'; b.classList.remove('done'); }, 2000);
   }));
+  root.querySelectorAll('details.reveal').forEach((d) => d.addEventListener('toggle', () => d.querySelector('textarea')?.focus()));
+}
+
+function countdown(ms) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  const h = Math.floor(m / 60);
+  return h ? `${h} h ${String(m % 60).padStart(2, '0')}` : `${m} min`;
 }
 
 // ===== 1. Aujourd'hui =====
 function viewToday(main, a, data) {
   const { rd } = a;
   const f = a.forecast;
-  const top3 = [];
-  if (a.kick.length) top3.push(`🚪 <b>${a.kick.length} joueur${a.kick.length > 1 ? 's' : ''} à exclure</b> : ${a.kick.slice(0, 3).map((k) => playerLink(k.player)).join(', ')}${a.kick.length > 3 ? '…' : ''}`);
-  if (a.promote.length) top3.push(`⬆️ <b>${a.promote.length} promotion${a.promote.length > 1 ? 's' : ''} méritée${a.promote.length > 1 ? 's' : ''}</b> : ${a.promote.slice(0, 3).map((x) => playerLink(x.player)).join(', ')}`);
-  if (a.demote.length) top3.push(`⬇️ <b>${a.demote.length} rétrogradation${a.demote.length > 1 ? 's' : ''} à envisager</b> : ${a.demote.slice(0, 3).map((x) => playerLink(x.player)).join(', ')}`);
-  if (rd.isWar && a.warToday.length) top3.push(`⚔️ <b>${a.warToday.reduce((s, x) => s + x.left, 0)} decks pas encore joués aujourd'hui</b> : envoie le rappel ci-dessous`);
-  if (!top3.length) top3.push('✨ Rien à faire, le clan tourne tout seul. Profitez-en pour recruter (onglet Recrutement).');
+  const cap = Math.min(50, data.members.length) * 4;
+  const resetIn = nextReset(Date.now()) - Date.now();
+  const resetLocal = new Date(nextReset(Date.now())).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const tasks = [];
+  if (rd.isWar && a.warToday.length) tasks.push({ icon: '⚔️', tone: 'warning', html: `<b>${a.warToday.reduce((s, x) => s + x.left, 0)} decks</b> pas encore joués aujourd'hui`, href: '#rappel' });
+  if (a.kick.length) tasks.push({ icon: '🚪', tone: 'critical', html: `<b>${a.kick.length} joueur${a.kick.length > 1 ? 's' : ''} à remplacer</b>`, href: '#decisions' });
+  if (a.promote.length) tasks.push({ icon: '⬆️', tone: 'good', html: `<b>${a.promote.length} promotion${a.promote.length > 1 ? 's' : ''}</b> méritée${a.promote.length > 1 ? 's' : ''}`, href: '#decisions' });
+  if (a.demote.length) tasks.push({ icon: '⬇️', tone: 'serious', html: `<b>${a.demote.length} gradé${a.demote.length > 1 ? 's' : ''}</b> qui ne montre${a.demote.length > 1 ? 'nt' : ''} pas l'exemple`, href: '#decisions' });
+  if (a.mvp.length) tasks.push({ icon: '🏆', tone: 'gold', html: `Féliciter les <b>MVP</b> de la semaine`, href: '#mvp' });
 
-  const kpi = (label, value, sub = '', tone = '') => `<div class="kpi ${tone}"><div class="kpi-v">${value}</div><div class="kpi-l">${label}</div>${sub ? `<div class="kpi-s">${sub}</div>` : ''}</div>`;
   const ourF = f?.ours;
-  let raceKpi = '';
-  if (ourF) {
-    const tone = ourF.projectedRank === 1 ? 'good' : ourF.projectedRank <= 2 ? '' : 'bad';
-    raceKpi = kpi('Prévision course', `${ourF.projectedRank}<sup>${ourF.projectedRank === 1 ? 'er' : 'e'}</sup>`, `confiance ${f.confidence}`, tone);
-  }
+  const g = a.goal;
+  const four = a.warToday.filter((x) => x.left === 4);
+  const some = a.warToday.filter((x) => x.left < 4);
+  const chip = (x) => `<button class="chip" data-open="${esc(x.player.tag)}">${avatar(x.player)}<span>${esc(x.player.name)}</span>${x.left < 4 ? `<b>${x.left}</b>` : ''}</button>`;
 
-  const reminder = buildReminder(a);
   main.innerHTML = `
-    <section class="card hero">
-      <h2>${rd.isWar ? `⚔️ Jour de ${rd.isColosseum ? 'Colisée' : 'guerre'} ${rd.warDayNum}/4` : '🛠️ Jours d\'entraînement (la guerre reprend jeudi)'}</h2>
-      <ul class="todo">${top3.map((t) => `<li>${t}</li>`).join('')}</ul>
+    <section class="hero ${rd.isWar ? 'war' : 'training'}">
+      <div class="hero-top">
+        <div>
+          <div class="eyebrow">${rd.isWar ? (rd.isColosseum ? '🏟️ Colisée' : '⚔️ Guerre de clans') : '🛠️ Entraînement'}</div>
+          <h1>${rd.isWar ? `Jour ${rd.warDayNum} <span>/ 4</span>` : 'La guerre reprend jeudi'}</h1>
+          ${rd.isWar ? `<div class="hero-sub">Fin de la journée dans <b>≈ ${countdown(resetIn)}</b> <span class="muted">(vers ${resetLocal})</span></div>` : `<div class="hero-sub">Profitez-en pour faire le ménage et recruter.</div>`}
+        </div>
+        ${ourF ? `<a class="hero-rank" href="#guerre"><span>Prévision</span><b>${ourF.projectedRank}<sup>${ourF.projectedRank === 1 ? 'er' : 'e'}</sup></b><span>sur ${f.rows.length}</span></a>` : ''}
+      </div>
+      ${rd.isWar ? `
+      <div class="meter"><i style="width:${Math.round((a.decksToday / cap) * 100)}%"></i></div>
+      <div class="meter-l"><span><b>${a.decksToday}</b> / ${cap} decks joués aujourd'hui</span><b>${pct(a.decksToday / cap)}</b></div>` : ''}
     </section>
-    <section class="kpis">
-      ${kpi('Membres', `${data.members.length}/50`, `${a.counts.pilier} 🔥 · ${a.counts.solide} ✅ · ${a.counts.surveiller} ⚠️ · ${a.counts.fantome} 👻`)}
-      ${rd.isWar ? kpi("Decks aujourd'hui", `${a.decksToday}/${Math.min(50, data.members.length) * 4}`, pct(a.decksToday / (Math.min(50, data.members.length) * 4))) : kpi('Participation (4 sem.)', pct(a.avgParticipation4), 'decks joués / possibles', a.avgParticipation4 >= 0.85 ? 'good' : a.avgParticipation4 < 0.7 ? 'bad' : '')}
-      ${raceKpi || kpi('Dernière course', a.lastWeek ? `${a.lastWeek.rank}<sup>e</sup>` : '–', a.lastWeek ? `${a.lastWeek.trophyChange >= 0 ? '+' : ''}${a.lastWeek.trophyChange} trophées` : '')}
-      ${kpi('Trophées de guerre', nf(data.clan.clanWarTrophies), `objectif 3 000 (Légendaire)`)}
+
+    <section class="tasks">
+      ${tasks.map((t) => `<a class="task t-${t.tone}" href="${t.href}"><span class="task-i">${t.icon}</span><span>${t.html}</span><span class="chev">›</span></a>`).join('') || '<div class="task t-good"><span class="task-i">✨</span><span>Rien à faire, le clan tourne tout seul.</span></div>'}
     </section>
+
     ${rd.isWar ? `
-    <section class="card">
-      <h3>Decks restants aujourd'hui <span class="muted">(${a.warToday.length} joueurs)</span></h3>
-      ${a.warToday.length ? `<div class="chips">${a.warToday.map((x) => `<span class="chip left-${x.left}">${playerLink(x.player)} <b>${x.left}</b></span>`).join('')}</div>` : '<p>🎉 Tout le monde a joué ses 4 decks !</p>'}
-    </section>` : ''}
-    <section class="card">
-      <h3>📣 Message de rappel prêt à copier</h3>
-      <textarea id="reminder" rows="6">${esc(reminder)}</textarea>
-      <button class="btn" data-copy="#reminder">📋 Copier</button>
-      <p class="muted small">À coller dans le chat du clan. Le message s'adapte au jour (guerre ou entraînement).</p>
+    <section class="card" id="rappel">
+      <div class="card-h"><h3>Qui doit encore jouer ?</h3><span class="muted small">${a.warToday.length} joueur${a.warToday.length > 1 ? 's' : ''}</span></div>
+      ${a.warToday.length ? `
+        ${four.length ? `<div class="group-l">😴 Pas encore joué <span class="pill p-critical">${four.length}</span></div><div class="chips">${four.map(chip).join('')}</div>` : ''}
+        ${some.length ? `<div class="group-l">⏳ Ont commencé <span class="pill p-warning">${some.length}</span> <span class="muted small">(decks restants)</span></div><div class="chips">${some.map(chip).join('')}</div>` : ''}
+      ` : '<p class="big-ok">🎉 Tout le monde a joué ses 4 decks !</p>'}
+      <textarea id="reminder" class="sr">${esc(buildReminder(a))}</textarea>
+      <div class="cta-row">${copyBtn('#reminder', '📣 Copier le rappel pour le chat')}<details class="reveal"><summary>Voir le message</summary><textarea readonly rows="7">${esc(buildReminder(a))}</textarea></details></div>
+    </section>` : `
+    <section class="card" id="rappel">
+      <div class="card-h"><h3>📣 Message du jour</h3></div>
+      <textarea id="reminder" rows="6">${esc(buildReminder(a))}</textarea>
+      ${copyBtn('#reminder')}
+    </section>`}
+
+    <section class="grid2">
+      <a class="card goal" href="#clan">
+        <div class="card-h"><h3>🏆 Objectif Légendaire</h3><span class="muted small">${nf(g.current)} / ${nf(g.target)}</span></div>
+        <div class="meter gold"><i style="width:${Math.round(g.progress * 100)}%"></i></div>
+        <p class="small">${g.left === 0 ? '🎉 Atteint !' : g.weeks && g.weeks <= 52 ? `Au rythme actuel (${g.perWeek > 0 ? '+' : ''}${Math.round(g.perWeek)}/sem.) : <b>≈ ${g.weeks} semaines</b>.` : `Rythme actuel : <b>${g.perWeek == null ? '–' : (g.perWeek > 0 ? '+' : '') + Math.round(g.perWeek)}/semaine</b>. Il faut finir plus souvent dans le haut de la course pour accélérer.`}</p>
+      </a>
+      <div class="card">
+        <div class="card-h"><h3>👥 Le clan</h3><span class="muted small">${data.members.length}/50</span></div>
+        <div class="badgebar">${RULES.badges.map((b) => `<span class="seg s-${b.id}" style="flex:${a.counts[b.id] || 0.0001}" title="${b.label} : ${a.counts[b.id]}"></span>`).join('')}</div>
+        <div class="legend">${RULES.badges.map((b) => `<a href="#membres" data-filter="${b.id}">${b.icon} <b>${a.counts[b.id]}</b> ${b.label}</a>`).join('')}</div>
+      </div>
     </section>
-    ${a.kick.length ? `
-    <section class="card">
-      <h3>🚪 Top à remplacer</h3>
-      ${a.kick.slice(0, 5).map((k) => `<div class="row-item">${badge(k.player)} ${playerLink(k.player)} <span class="muted">· ${esc(k.reasons[0])}</span></div>`).join('')}
-      <a class="more" href="#decisions">Voir toutes les décisions →</a>
+
+    ${a.mvp.length ? `
+    <section class="card mvp" id="mvp">
+      <div class="card-h"><h3>🏆 MVP de la semaine dernière</h3><span class="muted small">${a.lastWeek ? shortDate(a.lastWeek.createdDate) : ''}</span></div>
+      <div class="podium">${[1, 0, 2].filter((i) => a.mvp[i]).map((i) => { const m = a.mvp[i]; return `<button class="step st-${i + 1}" data-open="${esc(m.tag)}"><span class="medal">${['🥇', '🥈', '🥉'][i]}</span><b>${esc(m.name)}</b><span>${nf(m.fame)} fame</span><span class="muted small">${m.decksUsed}/16 decks</span><i></i></button>`; }).join('')}</div>
+      ${a.improvers.length ? `<p class="small">📈 Plus gros progrès : ${a.improvers.map((x) => `${playerLink(x.player)} <span class="good">+${Math.round(x.delta)} decks</span>`).join(' · ')}</p>` : ''}
+      <textarea id="bravo" class="sr">${esc(bravoMessage(a))}</textarea>
+      ${copyBtn('#bravo', '🎉 Copier le message de félicitations')}
     </section>` : ''}
   `;
+  main.querySelectorAll('[data-filter]').forEach((l) => l.addEventListener('click', () => { state.filter = l.dataset.filter; }));
   wirePlayerLinks(main);
+}
+
+function bravoMessage(a) {
+  const medals = ['🥇', '🥈', '🥉'];
+  const lines = a.mvp.map((m, i) => `${medals[i]} ${m.name} : ${nf(m.fame)} fame`);
+  let txt = `🏆 MVP DE LA GUERRE 🏆\n${lines.join('\n')}`;
+  if (a.improvers.length) txt += `\n📈 Gros progrès : ${a.improvers.map((x) => x.player.name).join(', ')}`;
+  if (a.perfect.length) txt += `\n✅ 16/16 decks : ${a.perfect.slice(0, 25).join(', ')}${a.perfect.length > 25 ? '…' : ''}`;
+  return txt + `\nMerci à tous, on lâche rien cette semaine ⚔️🔥`;
 }
 
 function buildReminder(a) {
@@ -202,16 +265,15 @@ function buildReminder(a) {
 
 // ===== 2. Membres =====
 function viewMembers(main, a) {
+  const filters = [
+    ['all', 'Tous'], ...RULES.badges.map((b) => [b.id, `${b.icon} ${b.label}`]), ['new', '🆕 Nouveaux'], ['staff', '⭐ Gradés'],
+  ];
+  const count = (id) => (id === 'all' ? a.players.length : id === 'new' ? a.players.filter((p) => p.isNew).length : id === 'staff' ? a.players.filter((p) => p.role !== 'member').length : a.counts[id]);
   main.innerHTML = `
-    <section class="card">
+    <section class="card sticky-tools">
       <div class="toolbar">
-        <input id="q" type="search" placeholder="Rechercher un joueur…" value="${esc(state.q)}">
-        <select id="filter">
-          <option value="all">Tous les badges</option>
-          ${RULES.badges.map((b) => `<option value="${b.id}">${b.icon} ${b.label}</option>`).join('')}
-          <option value="new">🆕 Nouveaux</option>
-        </select>
-        <select id="sort">
+        <input id="q" type="search" placeholder="🔎 Rechercher un joueur…" value="${esc(state.q)}">
+        <select id="sort" aria-label="Trier">
           <option value="score">Tri : score</option>
           <option value="decks">Tri : decks / semaine</option>
           <option value="seen">Tri : dernière connexion</option>
@@ -220,39 +282,42 @@ function viewMembers(main, a) {
           <option value="role">Tri : grade</option>
         </select>
       </div>
-      <p class="muted small">Score d'impact = guerre 60 % · activité 15 % · dons 15 % · progression 10 %. Touchez un joueur pour sa fiche.</p>
-      <div class="table-wrap"><table class="members">
-        <thead><tr><th>#</th><th>Joueur</th><th>Score</th><th class="hide-s">Badge</th><th>Decks<br><span class="muted">4 dern. sem.</span></th><th class="hide-s">Cette sem.</th><th>Vu</th><th class="hide-s">Dons</th><th class="hide-s">Trophées</th></tr></thead>
-        <tbody id="rows"></tbody>
-      </table></div>
-    </section>`;
-  $('#filter').value = state.filter;
+      <div class="fchips">${filters.map(([id, l]) => `<button class="fchip ${state.filter === id ? 'on' : ''}" data-f="${id}">${l} <span>${count(id)}</span></button>`).join('')}</div>
+    </section>
+    <section class="plist" id="rows"></section>
+    <p class="muted small center">Score d'impact = guerre 60 % · activité 15 % · dons 15 % · progression 10 %. Touchez un joueur pour sa fiche.</p>`;
   $('#sort').value = state.sort;
   const draw = () => {
     const q = state.q.toLowerCase();
-    let list = a.players.filter((p) => (!q || p.name.toLowerCase().includes(q)) && (state.filter === 'all' || (state.filter === 'new' ? p.isNew : p.badge.id === state.filter)));
+    let list = a.players.filter((p) => (!q || p.name.toLowerCase().includes(q)) && (state.filter === 'all' || (state.filter === 'new' ? p.isNew : state.filter === 'staff' ? p.role !== 'member' : p.badge.id === state.filter)));
     const key = {
       score: (p) => -p.score, decks: (p) => -(p.avgDecks ?? -1), seen: (p) => p.seenDays, donations: (p) => -p.donations, trophies: (p) => -p.trophies,
       role: (p) => -({ leader: 3, coLeader: 2, elder: 1, member: 0 }[p.role] * 1000 + p.score),
     }[state.sort];
     list = list.slice().sort((x, y) => key(x) - key(y));
     $('#rows').innerHTML = list.map((p) => `
-      <tr class="${p.ghost ? 'ghost' : ''}">
-        <td class="muted">${p.rank}</td>
-        <td>${playerLink(p)}<div class="muted small">${ROLE_LABEL[p.role] || p.role}${p.isNew ? ' · 🆕' : ''}</div></td>
-        <td>${scoreBar(p.score)}<div class="show-s">${p.badge.icon}</div></td>
-        <td class="hide-s">${badge(p)}</td>
-        <td>${p.recentDecks.length ? p.recentDecks.map((d) => `<span class="dk ${d >= RULES.okDecks ? 'ok' : d >= RULES.missedBelow ? 'mid' : 'ko'}">${d}</span>`).join('') : '<span class="muted">–</span>'}</td>
-        <td class="hide-s">${p.current ? `${p.current.decksUsed}${a.rd.isWar ? ` <span class="muted">(${p.current.decksUsedToday}/4 auj.)</span>` : ''}` : '–'}</td>
-        <td class="${p.seenDays > RULES.ghostDays ? 'bad' : p.seenDays > 3 ? 'warn' : ''}">${ago(p.seenDays).replace('il y a ', '')}</td>
-        <td class="hide-s">${nf(p.donations)}</td>
-        <td class="hide-s">${nf(p.trophies)}${p.trophyDelta != null ? ` <span class="muted small">${p.trophyDelta >= 0 ? '+' : ''}${p.trophyDelta}</span>` : ''}</td>
-      </tr>`).join('') || '<tr><td colspan="9" class="muted">Aucun joueur.</td></tr>';
+      <button class="prow ${p.ghost ? 'ghost' : ''}" data-open="${esc(p.tag)}">
+        ${ring(p)}
+        <span class="pmain">
+          <span class="pname">${esc(p.name)} ${p.role !== 'member' ? `<span class="role r-${p.role}">${ROLE_LABEL[p.role]}</span>` : ''}${p.isNew ? ' <span class="role">🆕</span>' : ''}</span>
+          <span class="pmeta">${p.verdict.icon} ${esc(p.verdict.title)} · <span class="${p.seenDays > RULES.ghostDays ? 'bad' : p.seenDays > 3 ? 'warn' : ''}">vu ${ago(p.seenDays)}</span></span>
+        </span>
+        <span class="pdecks" title="Decks de guerre des dernières semaines (la plus récente à gauche)">
+          ${p.recentDecks.length ? p.recentDecks.map((d) => `<i class="dk ${d >= RULES.okDecks ? 'ok' : d >= RULES.missedBelow ? 'mid' : 'ko'}">${d}</i>`).join('') : '<i class="dk na">–</i>'}
+          ${a.rd.isWar && p.current ? `<span class="today">auj. ${p.current.decksUsedToday}/4</span>` : ''}
+        </span>
+        <span class="pstats hide-s"><b>${nf(p.donations)}</b><span>dons</span></span>
+        <span class="pstats hide-s"><b>${nf(p.trophies)}</b><span>trophées</span></span>
+      </button>`).join('') || '<p class="muted center">Aucun joueur.</p>';
     wirePlayerLinks($('#rows'));
   };
   $('#q').oninput = (e) => { state.q = e.target.value; draw(); };
-  $('#filter').onchange = (e) => { state.filter = e.target.value; draw(); };
   $('#sort').onchange = (e) => { state.sort = e.target.value; draw(); };
+  main.querySelectorAll('.fchip').forEach((b) => b.addEventListener('click', () => {
+    state.filter = b.dataset.f;
+    main.querySelectorAll('.fchip').forEach((x) => x.classList.toggle('on', x === b));
+    draw();
+  }));
   draw();
 }
 
@@ -265,14 +330,15 @@ function viewWar(main, a, data) {
   main.innerHTML = `
     ${f ? `<section class="card">
       <h3>🚤 Course de bateaux : prévision ${rd.isWar ? `(jour ${rd.warDayNum}/4)` : ''}</h3>
-      <p class="muted small">Projection au rythme actuel de chaque clan (decks/jour × fame/deck). Fiabilité : ${f.confidence}.${f.finishLine ? ` Arrivée à ${nf(f.finishLine)} fame.` : ''}</p>
-      <div class="table-wrap"><table>
+      <p class="muted small">Projection au rythme actuel de chaque clan (decks/jour × fame/deck). Fiabilité : ${f.confidence}.</p>
+      ${river(f)}
+      <details class="reveal"><summary>Détail par clan (decks, fame/deck…)</summary><div class="table-wrap"><table>
         <thead><tr><th>Prév.</th><th>Clan</th><th>Fame</th><th>Prévu</th><th class="hide-s">Decks auj.</th><th class="hide-s">Decks/jour</th><th class="hide-s">Fame/deck</th><th class="hide-s">Joueurs</th></tr></thead>
         <tbody>${f.rows.map((r) => `<tr class="${r.ours ? 'ours' : ''}">
           <td><b>${r.projectedRank}</b></td><td>${esc(r.name)}${r.finished ? ' 🏁' : ''}</td><td>${nf(r.fame)}</td>
           <td>${f.finishLine && r.projected >= f.finishLine ? '🏁 arrivée' : nf(r.projected)}</td>
           <td class="hide-s">${nf(r.decksToday)}</td><td class="hide-s">${nf(r.perDay)}</td><td class="hide-s">${nf(r.fpd)}</td><td class="hide-s">${r.participants}</td></tr>`).join('')}</tbody>
-      </table></div>
+      </table></div></details>
       ${f.gap ? `<p class="callout">💡 Pour passer devant <b>${esc(f.gap.name)}</b>, il faut environ <b>${nf(f.gap.decks)} decks de plus</b> que notre rythme actuel d'ici la fin de la semaine.</p>` : f.ours?.projectedRank === 1 ? '<p class="callout good">🏆 On est en tête des prévisions, il suffit de garder le rythme.</p>' : ''}
     </section>` : ''}
     ${rd.isWar ? `<section class="card">
@@ -304,6 +370,17 @@ function viewWar(main, a, data) {
   }
 }
 
+function river(f) {
+  const max = Math.max(...f.rows.map((r) => Math.max(r.projected, r.fame)), 1);
+  return `<div class="river">${f.rows.map((r) => {
+    const now = (r.fame / max) * 100, proj = (Math.max(r.projected, r.fame) / max) * 100;
+    return `<div class="lane ${r.ours ? 'ours' : ''}">
+      <div class="lane-l"><b>${r.projectedRank}</b> ${esc(r.name)}</div>
+      <div class="water"><i class="proj" style="width:${proj}%"></i><i class="done" style="width:${now}%"></i><span class="boat" style="left:${now}%">${r.ours ? '🚢' : '⛵'}</span></div>
+      <div class="lane-v">${nf(r.fame)} <span class="muted">→ ${nf(r.projected)}</span></div>
+    </div>`; }).join('')}<div class="river-leg"><span><i class="done"></i> fame actuelle</span><span><i class="proj"></i> projection fin de semaine</span></div></div>`;
+}
+
 function opponents(a) {
   const map = new Map();
   for (const w of a.weeks) {
@@ -320,13 +397,13 @@ function opponents(a) {
 
 // ===== 4. Décisions =====
 function viewDecisions(main, a) {
-  const item = (p, text, extra = '') => `<div class="decision">${badge(p)} <b>${playerLink(p)}</b> <span class="muted small">${ROLE_LABEL[p.role]}</span>${extra}<div class="why">${text}</div></div>`;
+  const item = (p, text, extra = '') => `<button class="decision" data-open="${esc(p.tag)}">${avatar(p)}<span class="grow"><span class="pname">${esc(p.name)} <span class="role r-${p.role}">${ROLE_LABEL[p.role]}</span>${extra}</span><span class="why">${text}</span></span>${ring(p, 38)}</button>`;
   main.innerHTML = `
     <section class="card">
       <h3>🚪 À exclure (${a.kick.length})</h3>
       <p class="muted small">Règles : plus de ${RULES.ghostDays} jours sans connexion, ou ${RULES.missedWeeksToKick} semaines d'affilée à moins de ${RULES.missedBelow} decks. Classés du plus urgent au moins urgent.</p>
       ${a.kick.length > 10 ? `<p class="callout">💡 ${a.kick.length} joueurs d'un coup, c'est beaucoup. Exclure par vagues de 5 à 10 (en commençant par le haut de la liste) tout en recrutant en parallèle, pour ne jamais descendre sous ~40 membres.</p>` : ''}
-      ${a.kick.map((k) => item(k.player, k.reasons.map(esc).join(' · '), ` ${scoreBar(k.player.score)}`)).join('') || '<p>Personne. 👏</p>'}
+      ${a.kick.map((k) => item(k.player, k.reasons.map(esc).join(' · '), ``)).join('') || '<p>Personne. 👏</p>'}
     </section>
     <section class="card">
       <h3>⚠️ À surveiller (${a.watch.length})</h3>
@@ -336,11 +413,11 @@ function viewDecisions(main, a) {
     <section class="card">
       <h3>⬆️ Promotions conseillées (${a.promote.length})</h3>
       <p class="muted small">Les 5 meilleurs candidats aîné (score ≥ 70 et 12+ decks les 2 dernières semaines) et 2 co-chefs max (score ≥ 85, 14+ decks 4 semaines de suite, connecté tous les jours).</p>
-      ${a.promote.map((x) => item(x.player, esc(x.why), ` → <b>${ROLE_LABEL[x.to]}</b>`)).join('') || '<p>Aucune pour le moment.</p>'}
+      ${a.promote.map((x) => item(x.player, esc(x.why), ` <span class="arrow">→ ${ROLE_LABEL[x.to]}</span>`)).join('') || '<p>Aucune pour le moment.</p>'}
     </section>
     <section class="card">
       <h3>⬇️ Rétrogradations à envisager (${a.demote.length})</h3>
-      ${a.demote.map((x) => item(x.player, esc(x.why), ` → <b>${ROLE_LABEL[x.to]}</b>`)).join('') || '<p>Aucune.</p>'}
+      ${a.demote.map((x) => item(x.player, esc(x.why), ` <span class="arrow">→ ${ROLE_LABEL[x.to]}</span>`)).join('') || '<p>Aucune.</p>'}
     </section>
     <section class="card">
       <h3>💬 Message d'avertissement</h3>
@@ -367,6 +444,11 @@ function viewClan(main, a, data) {
       <div class="kpi"><div class="kpi-v">${nf(wt)}</div><div class="kpi-l">Trophées de guerre</div><div class="kpi-s">${wt >= goal ? '🏆 Légendaire atteint !' : `encore ${nf(goal - wt)} pour Légendaire`}</div></div>
       <div class="kpi"><div class="kpi-v">${pct(a.avgParticipation4)}</div><div class="kpi-l">Participation 4 sem.</div><div class="kpi-s">objectif 85 %</div></div>
       <div class="kpi"><div class="kpi-v">${data.members.length}</div><div class="kpi-l">Membres</div></div>
+    </section>
+    <section class="card goal">
+      <div class="card-h"><h3>🏆 Objectif ligue Légendaire</h3><span class="muted small">${nf(a.goal.current)} / ${nf(a.goal.target)}</span></div>
+      <div class="meter gold"><i style="width:${Math.round(a.goal.progress * 100)}%"></i></div>
+      <p class="small">Rythme des 6 dernières courses : <b>${a.goal.perWeek == null ? '–' : (a.goal.perWeek > 0 ? '+' : '') + Math.round(a.goal.perWeek)} trophées/semaine</b>. Pour y être dans 3 mois, il faudrait <b>+${nf(Math.ceil(a.goal.left / 13))}/semaine</b>. Le levier n°1 : la participation (actuellement ${pct(a.avgParticipation4)}).</p>
     </section>
     <section class="card"><h3>Trophées de guerre</h3><div class="chart-box" id="c-wt"></div></section>
     <section class="card"><h3>Fame par semaine de guerre</h3><div class="chart-box" id="c-fame"></div></section>
@@ -439,8 +521,13 @@ function openPlayer(tag) {
   const warDays = Object.values(state.data.history?.warDays || {}).sort((a, b) => (a.firstSeen < b.firstSeen ? -1 : 1)).slice(-12);
   $('#player-body').innerHTML = `
     <div class="p-head">
-      <div><h2>${esc(p.name)}</h2><div class="muted">${esc(p.tag)} · ${ROLE_LABEL[p.role]} · niveau ${p.expLevel} · ${nf(p.trophies)} 🏆</div></div>
-      <div class="p-score">${scoreBar(p.score)}${badge(p)}</div>
+      ${avatar(p)}<div class="grow"><h2>${esc(p.name)}</h2><div class="muted">${esc(p.tag)} · ${ROLE_LABEL[p.role]} · niveau ${p.expLevel} · ${nf(p.trophies)} 🏆</div></div>
+      <div class="p-score">${ring(p, 56)}</div>
+    </div>
+    <div class="verdict v-${p.verdict.tone}"><div class="v-h">${p.verdict.icon} <b>${esc(p.verdict.title)}</b></div><div>${esc(p.verdict.text)}</div>
+      <textarea id="pmsg" class="sr">${esc(p.verdict.msg)}</textarea>
+      <details class="reveal"><summary>Message privé à lui envoyer</summary><textarea readonly rows="4">${esc(p.verdict.msg)}</textarea></details>
+      ${copyBtn('#pmsg', '💬 Copier le message')}
     </div>
     <div class="parts">${parts.map(([l, v, w]) => `<div><span>${l} <span class="muted small">${w}</span></span><span class="score-bar"><i style="width:${Math.round(v * 100)}%"></i></span><span class="small">${Math.round(v * 100)}</span></div>`).join('')}</div>
     <ul class="plain facts">
@@ -455,6 +542,7 @@ function openPlayer(tag) {
     ${warDays.length ? `<h3>Decks par jour de guerre</h3><div class="daydots">${warDays.map((d) => { const n = d.decks[p.tag]; return `<span class="dd ${n == null ? 'na' : n >= 4 ? 'ok' : n > 0 ? 'mid' : 'ko'}" title="${shortDate(d.firstSeen)} : ${n ?? '–'}/4">${n ?? '–'}</span>`; }).join('')}</div>` : ''}
     <h3>Trophées</h3><div class="chart-box" id="pc-troph"></div>`;
   dlg.showModal();
+  wirePlayerLinks($('#player-body'));
   const wk = p.weekHistory.slice(0, 12).reverse();
   barChart($('#pc-decks'), wk.map((w) => ({ x: shortDate(w.date), y: w.p?.decksUsed ?? 0, tone: !w.p ? '' : w.p.decksUsed >= RULES.okDecks ? 'good' : w.p.decksUsed >= RULES.missedBelow ? 'warning' : 'critical', tip: w.p ? `<b>${w.p.decksUsed}/16 decks</b> · ${nf(w.p.fame)} fame<br>${shortDate(w.date)}` : `Pas dans le clan<br>${shortDate(w.date)}` })), { max: 16, refLine: RULES.okDecks, height: 140 });
   lineChart($('#pc-troph'), p.history.map((h) => ({ x: shortDate(h.d + 'T12:00:00Z'), y: h.t })), { label: 'trophées', height: 140 });

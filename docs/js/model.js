@@ -240,7 +240,80 @@ export function analyze(data) {
   const lastWeek = weeks[0];
   const avgParticipation4 = weeks.slice(0, 4).reduce((s, w) => s + w.participation, 0) / Math.max(1, Math.min(4, weeks.length));
 
-  return { now, rd, weeks, players, kick, watch, promote, demote, warToday, decksToday, forecast, counts, lastWeek, avgParticipation4, medFpd };
+  // --- MVP de la dernière semaine terminée + plus gros progrès
+  const memberTags = new Set(players.map((p) => p.tag));
+  let mvp = [], improvers = [], perfect = [];
+  if (lastWeek) {
+    const ps = [...lastWeek.parts.values()].filter((p) => memberTags.has(p.tag));
+    mvp = ps.slice().sort((x, y) => y.fame - x.fame).slice(0, 3).filter((p) => p.fame > 0).map((p) => ({ ...p, player: players.find((m) => m.tag === p.tag) }));
+    perfect = ps.filter((p) => p.decksUsed >= RULES.decksPerWeek).map((p) => p.name);
+    improvers = players
+      .filter((p) => p.allDecks.length >= 2)
+      .map((p) => {
+        const prevW = p.allDecks.slice(1, 4);
+        const before = prevW.reduce((a, b) => a + b, 0) / prevW.length;
+        return { player: p, delta: p.allDecks[0] - before, now: p.allDecks[0] };
+      })
+      .filter((x) => x.delta >= 3)
+      .sort((x, y) => y.delta - x.delta)
+      .slice(0, 3);
+  }
+
+  // --- Objectif ligue Légendaire (3 000 trophées de guerre)
+  const goal = { target: 3000, current: data.clan.clanWarTrophies };
+  const recentChanges = weeks.slice(0, 6).map((w) => w.trophyChange).filter((x) => Number.isFinite(x));
+  goal.perWeek = recentChanges.length ? recentChanges.reduce((a, b) => a + b, 0) / recentChanges.length : null;
+  goal.left = Math.max(0, goal.target - goal.current);
+  goal.weeks = goal.perWeek > 0 ? Math.ceil(goal.left / goal.perWeek) : null;
+  goal.progress = clamp(goal.current / goal.target);
+
+  // --- Verdict par joueur
+  const kickSet = new Map(kick.map((k) => [k.player.tag, k]));
+  const promoSet = new Map(promote.map((x) => [x.player.tag, x]));
+  const demoSet = new Map(demote.map((x) => [x.player.tag, x]));
+  const watchSet = new Set(watch.map((p) => p.tag));
+  for (const p of players) p.verdict = verdictFor(p, kickSet.get(p.tag), promoSet.get(p.tag), demoSet.get(p.tag), watchSet.has(p.tag));
+
+  return { now, rd, weeks, players, kick, watch, promote, demote, warToday, decksToday, forecast, counts, lastWeek, avgParticipation4, medFpd, mvp, improvers, perfect, goal };
+}
+
+function verdictFor(p, k, promo, demo, watched) {
+  const n = p.name;
+  if (k) return {
+    tone: 'critical', icon: '🚪', title: 'À remplacer', text: k.reasons[0].charAt(0).toUpperCase() + k.reasons[0].slice(1) + '.',
+    msg: `Salut ${n}, on fait le tri dans le clan pour remonter en guerre. Tu n'as pas joué tes decks de guerre ces dernières semaines${p.ghost ? ` et tu n'es pas venu depuis ${Math.floor(p.seenDays)} jours` : ''}. On va devoir libérer ta place pour un joueur actif. Si tu reviens plus tard, tu seras le bienvenu 🙂`,
+  };
+  if (demo) return {
+    tone: 'serious', icon: '⬇️', title: 'Rétrogradation à envisager', text: `En ce moment : ${demo.why}.`,
+    msg: `Salut ${n}, en tant que ${p.role === 'coLeader' ? 'co-chef' : 'aîné'} tu dois montrer l'exemple en guerre (12 decks minimum par semaine). On compte sur toi cette semaine, sinon on devra revoir ton grade 🙏`,
+  };
+  if (promo) return {
+    tone: 'good', icon: '⬆️', title: `Promotion méritée : ${promo.to === 'coLeader' ? 'co-chef' : 'aîné'}`, text: promo.why.charAt(0).toUpperCase() + promo.why.slice(1) + '.',
+    msg: `Bravo ${n} ! Tu fais partie des joueurs les plus réguliers du clan, tu passes ${promo.to === 'coLeader' ? 'co-chef' : 'aîné'} 🎉 Merci pour ton implication ⚔️`,
+  };
+  if (watched) return {
+    tone: 'warning', icon: '⚠️', title: 'À surveiller', text: p.lastWeek != null && p.lastWeek < RULES.okDecks ? `Seulement ${p.lastWeek}/16 decks la semaine dernière.` : `Peu connecté ces derniers jours.`,
+    msg: `Salut ${n} 👋 petit rappel des règles du clan : 4 decks par jour de guerre (12 minimum sur la semaine). La semaine dernière tu étais à ${p.lastWeek ?? '?'}/16. On compte sur toi cette semaine 💪`,
+  };
+  if (p.isNew) return {
+    tone: 'info', icon: '🆕', title: 'Nouveau', text: 'Sera jugé sur sa première semaine de guerre complète.',
+    msg: `Bienvenue ${n} ! Les règles du clan : 4 decks par jour de guerre (jeudi → dimanche), 12 minimum par semaine, et connexion au moins tous les 7 jours. Bon jeu ⚔️`,
+  };
+  if (p.badge.id === 'pilier') return {
+    tone: 'good', icon: '🔥', title: 'Pilier du clan', text: 'Régulier en guerre et actif : à garder précieusement.',
+    msg: `Merci ${n} 🔥 Tu fais partie des piliers du clan, ta régularité en guerre fait toute la différence. Continue comme ça !`,
+  };
+  return {
+    tone: 'info', icon: '✅', title: 'Rien à signaler', text: 'Respecte les règles du clan.',
+    msg: `Merci ${n} pour ta participation en guerre 👍 Continue comme ça !`,
+  };
+}
+
+/** Prochaine fin de journée de guerre (≈ 10 h UTC) */
+export function nextReset(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  const r = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 10, 0, 0);
+  return r > nowMs ? r : r + 86400e3;
 }
 
 export function forecastRace(race, rd, ourTag) {

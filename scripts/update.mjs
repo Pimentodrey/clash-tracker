@@ -34,7 +34,14 @@ if (!PASSWORD) fail('Secret DASHBOARD_PASSWORD manquant (Settings > Secrets and 
 async function api(path) {
   const url = API_BASE + path;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const res = await fetch(url, { headers: { Authorization: 'Bearer ' + TOKEN, Accept: 'application/json' } });
+    let res;
+    try {
+      res = await fetch(url, { headers: { Authorization: 'Bearer ' + TOKEN, Accept: 'application/json' } });
+    } catch (e) {
+      console.warn(`Tentative ${attempt} : erreur réseau (${e.cause?.code || e.message})`);
+      await new Promise((r) => setTimeout(r, 3000 * attempt));
+      continue;
+    }
     if (res.ok) return res.json();
     const body = await res.text();
     if (res.status === 403) {

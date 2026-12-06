@@ -49,14 +49,14 @@ Pour forcer un rythme régulier, gratuitement :
 
 | Écran | À quoi ça sert |
 |---|---|
-| **Aujourd'hui** | Le résumé : jour de guerre, qui n'a pas joué ses decks, message de rappel à copier, actions conseillées |
+| **Aujourd'hui** | Jour de guerre + compte à rebours, actions du jour, qui doit encore jouer, rappel à copier, objectif Légendaire, MVP de la semaine avec message de félicitations |
 | **Membres** | Classement par score d'impact, badges, decks des 4 dernières semaines, filtres et tri |
-| **Guerre** | Prévision de la course contre les 4 adversaires, decks de la semaine, historique, adversaires récurrents |
+| **Guerre** | Course de bateaux visuelle et prévision contre les 4 adversaires, decks de la semaine, historique, adversaires récurrents |
 | **Décisions** | À exclure (avec les raisons), à surveiller, promotions et rétrogradations, message d'avertissement |
 | **Clan** | Courbes : trophées de guerre, fame, participation, trophées, effectif, arrivées/départs |
 | **Recruter** | Profil type à chercher (calculé sur vos meilleurs joueurs) et annonce prête à copier |
 
-Touchez un joueur n'importe où pour ouvrir sa **fiche** (détail du score, courbes, decks jour par jour).
+Touchez un joueur n'importe où pour ouvrir sa **fiche** : verdict en une phrase, message privé prêt à copier, détail du score, courbes, decks jour par jour.
 
 ## ⚖️ Les règles (modifiables)
 

@@ -114,7 +114,8 @@ export function barChart(container, bars, { label = '', height = 160, max = null
     hit.addEventListener('pointerenter', show);
     hit.addEventListener('pointerdown', show);
     hit.addEventListener('pointerleave', () => { tip.style.display = 'none'; bar.classList.remove('hover'); });
-    if (bars.length <= 12 || i % Math.ceil(bars.length / 8) === 0) {
+    const every = Math.max(1, Math.ceil(44 / slot));
+    if (b.x && (i % every === 0)) {
       el('text', { x: x + bw / 2, y: height - 6, class: 'axis', 'text-anchor': 'middle' }, svg).textContent = b.x;
     }
   });
@@ -125,7 +126,6 @@ export function barChart(container, bars, { label = '', height = 160, max = null
 
 function compact(v) {
   if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(1).replace('.0', '') + 'M';
-  if (Math.abs(v) >= 1e4) return Math.round(v / 1e3) + 'k';
-  if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1).replace('.0', '') + 'k';
-  return String(Math.round(v * 100) / 100);
+  if (Math.abs(v) >= 1e5) return Math.round(v / 1e3) + 'k';
+  return (Math.round(v * 100) / 100).toLocaleString('fr-FR');
 }
