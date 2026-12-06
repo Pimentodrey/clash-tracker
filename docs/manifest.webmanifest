@@ -1,0 +1,9 @@
+{
+  "name": "Tableau de bord du clan",
+  "short_name": "Clan",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#121418",
+  "theme_color": "#121418",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

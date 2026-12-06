@@ -1,0 +1,52 @@
+name: Mise à jour des données du clan
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'   # toutes les 15 min (GitHub peut en décaler ou en sauter)
+  workflow_dispatch: {}       # bouton "Run workflow" pour lancer à la main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Récupérer l'historique précédent (branche data)
+        run: |
+          if git fetch --depth=1 origin data 2>/dev/null; then
+            git show FETCH_HEAD:data.enc.json > prev.enc.json || true
+          fi
+
+      - name: Interroger l'API Clash Royale
+        env:
+          CR_TOKEN: ${{ secrets.CR_TOKEN || secrets.CR_API_TOKEN }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          DASHBOARD_PASSWORD_OLD: ${{ secrets.DASHBOARD_PASSWORD_OLD }}
+          CLAN_TAG: ${{ vars.CLAN_TAG || '#Q9QQVGVC' }}
+          API_BASE: ${{ vars.API_BASE || 'https://proxy.royaleapi.dev/v1' }}
+          PREV_FILE: prev.enc.json
+          LEGACY_HISTORY: legacy/history.json
+          OUT_FILE: out/data.enc.json
+        run: node scripts/update.mjs
+
+      - name: Publier sur la branche data (un seul commit, écrasé à chaque fois)
+        run: |
+          cd out
+          git init -q -b data
+          git config user.name "clan-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data.enc.json
+          git commit -q -m "Données du $(date -u +'%Y-%m-%d %H:%M') UTC"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data

@@ -1,1 +1,4 @@
-__pycache__/
+node_modules/
+out/
+prev.enc.json
+docs/data.enc.json
